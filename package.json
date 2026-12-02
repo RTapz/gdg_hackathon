@@ -1,0 +1,17 @@
+{
+  "name": "seatsnap",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Live study room and seat availability for campus. Scan a QR code, pick your seat, see what's free right now.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test test/hours.test.js test/ranking.test.js",
+    "test:e2e": "node test/e2e/walkthrough.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
