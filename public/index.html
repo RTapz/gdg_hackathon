@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SeatSnap</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--ink:#1d2330;--mute:#6b7385;--line:#e3e6ee;--free:#1e9e5a;--soon:#e09b13;--taken:#c9ced9;--accent:#3367d6;--warn:#d93025}
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--line);z-index:5}
+.bar{max-width:760px;margin:auto;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.logo{font-weight:800;font-size:18px;color:var(--accent);text-decoration:none}
+nav{display:flex;gap:4px;flex-wrap:wrap}nav a{padding:6px 10px;border-radius:999px;color:var(--ink);text-decoration:none;font-size:14px}nav a.on{background:#e8effd;color:var(--accent);font-weight:600}
+main{max-width:760px;margin:auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+.mute{color:var(--mute);font-size:13px}h2{margin:0 0 4px;font-size:18px}h3{margin:0 0 8px;font-size:16px}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:#eef0f5}
+.b-open{background:#e3f5ea;color:#13723f}.b-soon{background:#fdf0d5;color:#8a5a00}.b-closed{background:#f1f1f1;color:#888}
+.free{font-weight:700;color:var(--free)}
+button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 12px;cursor:pointer}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}button.danger{background:var(--warn);color:#fff;border-color:var(--warn)}
+button.chip{border-radius:999px;padding:6px 12px}button.chip.on{background:#e8effd;border-color:var(--accent);color:var(--accent);font-weight:600}
+.grid{display:grid;gap:8px;margin:12px 0}
+.seat{aspect-ratio:1;border-radius:10px;border:none;font-weight:700;color:#fff;position:relative;padding:0;min-width:0}
+.seat.free{background:var(--free)}.seat.leaving_soon{background:var(--soon)}.seat.taken{background:var(--taken);color:#555}.seat.mine{outline:3px solid var(--accent);outline-offset:2px}
+.seat .star{position:absolute;top:2px;right:4px;font-size:12px}.seat small{display:block;font-size:10px;font-weight:500}
+.closed{opacity:.55}
+.q{margin:10px 0}.q .row{margin-top:6px}
+#toasts{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:min(520px,calc(100% - 24px));z-index:20;display:flex;flex-direction:column;gap:8px}
+.toast{background:#1d2330;color:#fff;border-radius:12px;padding:12px 14px;box-shadow:0 6px 24px #0003}.toast button{margin-top:8px;margin-right:6px}
+.banner{border-left:4px solid var(--soon)}.banner.bad{border-left-color:var(--warn)}
+.sugg{border-left:4px solid var(--free)}
+.dev{border:1px dashed #b9bfcc;background:#fafbfd}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<header><div class="bar"><a class="logo" href="#/">📍 SeatSnap</a><nav id="nav"></nav><span class="sp"></span><span class="mute" id="clock"></span></div></header>
+<main id="app">Loading…</main>
+<div id="toasts"></div>
+<script>
+const VIBE = {silent:'🤫 Super quiet',quiet:'📖 Quiet',chatter:'💬 Some chatter',lively:'🗣️ Lively',loud:'🗣️ Lively'};
+let uid = null; try { uid = localStorage.getItem('uid'); } catch {}
+if (!uid) { uid = 'u' + Math.random().toString(36).slice(2, 10); try { localStorage.setItem('uid', uid); } catch {} }
+let S = null, filters = { vibe: null, openOnly: false }, lastSuggest = null, tracking = null;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(p, b = {}) { const r = await fetch('/api/' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, ...b }) }); const j = await r.json(); if (!r.ok) toast({ text: j.error || 'Something went wrong' }); return j; }
+async function load() { S = await (await fetch('/api/state?uid=' + uid)).json(); render(); }
+
+// QR deep link: /r/:roomId → room page
+if (location.pathname.startsWith('/r/')) { const id = location.pathname.split('/')[2]; history.replaceState(null, '', '/#/room/' + id); }
+
+function hoursBadge(r) {
+  if (!r.open) return `<span class="badge b-closed">Closed · opens ${esc(r.opensLabel)}</span>`;
+  if (r.closesInMin <= 30) return `<span class="badge b-soon">Closes in ${r.closesInMin} min</span>`;
+  return `<span class="badge b-open">Open · closes ${esc(r.closeLabel)}</span>`;
+}
+const watching = (roomId, seatId = null) => S.watches.some((w) => w.roomId === roomId && w.seatId === seatId);
+
+function render() {
+  const route = (location.hash || '#/').slice(1).split('/').filter(Boolean);
+  const page = route[0] || 'home';
+  $('#nav').innerHTML = [['home','#/','Rooms'],['best','#/best','Best for me'],['me','#/me', S.session ? 'My seat ●' : 'My seat'],['prefs','#/prefs','Preferences'],['qr','#/qr','QR codes']]
+    .map(([k,h,t]) => `<a href="${h}" class="${k===page?'on':''}">${t}</a>`).join('');
+  $('#clock').textContent = new Date(S.now).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) + (S.devOffsetMin ? ` (+${S.devOffsetMin}m dev)` : '');
+  const v = { home: viewHome, room: () => viewRoom(route[1]), me: viewMe, prefs: viewPrefs, best: viewBest, qr: viewQR }[page] || viewHome;
+  $('#app').innerHTML = (S.session && page !== 'me' ? sessionBanner() : '') + v();
+}
+
+function sessionBanner() {
+  const s = S.session;
+  if (s.state === 'left_pending') return `<div class="card banner bad"><b>Looks like you left ${esc(s.roomName)}.</b> Auto sign-out in ${Math.max(0, Math.round((s.autoSignOutAt - S.now) / 60000))} min.<div class="row" style="margin-top:8px"><button class="danger" onclick="checkout()">Sign out</button><button onclick="stillHere()">I'm still here</button></div></div>`;
+  return `<div class="card banner row"><span>You're in <b>${esc(s.roomName)}</b>, seat <b>${s.seatId}</b></span><span class="sp"></span><a href="#/me">Quick Tap</a><button onclick="checkout()">Sign out</button></div>`;
+}
+
+function viewHome() {
+  let rs = S.rooms.slice();
+  if (filters.vibe) rs = rs.filter((r) => r.vibe === filters.vibe);
+  if (filters.openOnly) rs = rs.filter((r) => r.open);
+  rs.sort((a, b) => (b.open - a.open) || (b.freeCount - a.freeCount));
+  const chips = `<div class="row" style="margin-bottom:12px">${['silent','quiet','chatter','lively'].map((v) => `<button class="chip ${filters.vibe===v?'on':''}" onclick="filters.vibe=filters.vibe==='${v}'?null:'${v}';render()">${VIBE[v]}</button>`).join('')}<button class="chip ${filters.openOnly?'on':''}" onclick="filters.openOnly=!filters.openOnly;render()">Open now</button></div>`;
+  return `<h2>What's free right now</h2><p class="mute">Live seat availability. Tap a room to see seats.</p>${chips}` + rs.map((r) => `
+    <div class="card ${r.open?'':'closed'}" onclick="location.hash='#/room/${r.id}'" style="cursor:pointer">
+      <div class="row"><h3 style="margin:0">${esc(r.name)}</h3><span class="mute">${esc(r.buildingName)} · Floor ${r.floor} · ${r.type}</span><span class="sp"></span>
+        <button class="chip" onclick="event.stopPropagation();toggleWatch('${r.id}')">${watching(r.id)?'★':'☆'}</button></div>
+      <div class="row" style="margin-top:6px"><span class="free">${r.open ? r.freeCount : '–'} / ${r.seatCount} free</span>
+        ${r.open && r.leavingSoonCount ? `<span class="badge b-soon">${r.leavingSoonCount} free in ~${r.soonestLeaveMin} min</span>` : ''}
+        <span class="badge">${VIBE[r.vibe]}${r.liveVibe ? ' · live' : ''}</span>${hoursBadge(r)}${r.outlets ? '<span class="badge">🔌 Outlets</span>' : ''}</div>
+    </div>`).join('');
+}
+
+function viewRoom(id) {
+  const r = S.rooms.find((x) => x.id === id);
+  if (!r) return '<div class="card">Room not found. <a href="#/">All rooms</a></div>';
+  const mine = S.session && S.session.roomId === r.id ? S.session.seatId : null;
+  const seats = r.seats.map((s) => `<button class="seat ${s.status} ${s.id===mine?'mine':''}" onclick="seatTap('${r.id}','${s.id}','${s.status}')" title="${s.status}">
+     ${watching(r.id, s.id) ? '<span class="star">★</span>' : ''}${s.id}<small>${s.id===mine?'you':s.status==='leaving_soon'?`~${s.leavingInMin}m`:s.status==='free'?'free':''}</small></button>`).join('');
+  const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const hrs = [1,2,3,4,5,6,0].map((d) => `${days[d]} ${(r.hours[d]||[]).map((i) => i.open + '–' + i.close).join(', ') || 'closed'}`).join(' · ');
+  return `<div class="card ${r.open?'':'closed'}">
+    <div class="row"><h2>${esc(r.name)}</h2><span class="sp"></span><button class="chip" onclick="toggleWatch('${r.id}')">${watching(r.id)?'★ Watching room':'☆ Watch room'}</button></div>
+    <div class="mute">${esc(r.buildingName)} · Floor ${r.floor} · ${r.type}${r.outlets?' · 🔌 outlets':''}</div>
+    <div class="row" style="margin-top:8px"><span class="free">${r.freeCount} / ${r.seatCount} free</span>${hoursBadge(r)}<span class="badge">${VIBE[r.vibe]}</span></div>
+    <div class="mute" style="margin-top:6px">Vibe: intended ${VIBE[r.intendedVibe]} · right now ${r.liveVibe ? VIBE[r.liveVibe] + ` (${r.liveReports} reports, 30 min)` : 'not enough recent reports'}</div>
+    <div class="mute">Hours: ${hrs}</div>
+    <div class="grid" style="grid-template-columns:repeat(${r.cols},minmax(0,64px))">${seats}</div>
+    <div class="mute">🟩 free · 🟧 leaving soon · ⬜ taken. Tap a free seat to check in, tap a taken seat to get alerted when it frees up.</div>
+    <div class="row" style="margin-top:12px"><b>Not what you hoped?</b>${['too_loud:Too loud','too_quiet:Too quiet','full:Full','closing:Closing soon','other:Other'].map((x) => { const [k,t] = x.split(':'); return `<button class="chip" onclick="notForMe('${r.id}','${k}')">${t}</button>`; }).join('')}</div>
+  </div>` + (lastSuggest && lastSuggest.roomId === r.id ? suggList(lastSuggest.list, 'Next best rooms for you') : '');
+}
+
+function suggList(list, title) {
+  if (!list.length) return `<div class="card">No other open room matches right now. Try loosening your <a href="#/prefs">preferences</a>.</div>`;
+  return `<h3>${title}</h3>` + list.map((x, i) => `<div class="card sugg"><div class="row"><b>${i+1}. ${esc(x.room.name)}</b><span class="mute">${esc(x.room.buildingName)} · Floor ${x.room.floor}</span><span class="sp"></span><span class="badge">match ${x.score}</span></div>
+    <div class="row" style="margin-top:6px"><span class="badge">${VIBE[x.room.vibe]}</span>${x.reasons.map((t) => `<span class="badge">${esc(t)}</span>`).join('')}</div>
+    <div style="margin-top:8px"><button class="primary" onclick="location.hash='#/room/${x.room.id}'">Go here</button></div></div>`).join('');
+}
+
+function viewMe() {
+  const s = S.session;
+  if (!s) return `<div class="card"><h2>You're not checked in</h2><p class="mute">Scan the QR code on a room door, or pick a room from the <a href="#/">list</a>.</p></div>` + devPanel();
+  const qs = [
+    ['leaving', 'Are you leaving soon?', [['15','15 min'],['30','30 min'],['60','1 hr'],['staying','Staying a while']]],
+    ['noise', 'How loud is it here?', [['silent','Silent'],['quiet','Quiet'],['chatter','Some chatter'],['lively','Loud']]],
+    ['outlets', 'Any free power outlets near you?', [['yes','Yes'],['no','No']]],
+  ];
+  return (s.state === 'left_pending' ? sessionBanner() : '') + `<div class="card"><h2>${esc(s.roomName)} · seat ${s.seatId}</h2>
+    <div class="mute">Checked in ${new Date(s.startedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · we'll check you're still here around ${new Date(s.maxUntil - 600000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</div>
+    <div class="row" style="margin-top:10px"><button class="danger" onclick="checkout()">Sign out</button><button onclick="stillHere()">I'm still here</button><a href="#/room/${s.roomId}">View room</a></div></div>
+    <div class="card"><h3>⚡ Quick Tap <span class="mute">(all optional)</span></h3>${qs.map(([k, q, opts]) => `<div class="q" id="q-${k}"><b>${q}</b><div class="row">${opts.map(([v,t]) => `<button class="chip" onclick="quick('${k}','${v}',this)">${t}</button>`).join('')}</div></div>`).join('')}</div>
+    <div class="card"><h3>📍 Notice when I leave</h3>
+      <p class="mute">Optional. While this page is open we check whether you're still inside the building, so your seat frees up for others if you leave. Your location is checked on your phone and is never sent or stored. We only send "left the building".</p>
+      <button class="${tracking?'':'primary'}" onclick="toggleTracking()">${tracking ? 'Turn off leave detection' : 'Turn on leave detection'}</button></div>` + devPanel();
+}
+
+function devPanel() {
+  return `<div class="card dev"><h3>🛠 Demo controls</h3><div class="row">
+    <button onclick="api('left')">Simulate leaving the building</button>
+    <button onclick="api('dev/forward',{minutes:10})">+10 min</button><button onclick="api('dev/forward',{minutes:30})">+30 min</button><button onclick="api('dev/forward',{minutes:180})">+3 h</button>
+    <button onclick="askNotify()">Enable browser notifications</button></div></div>`;
+}
+
+function viewPrefs() {
+  const p = S.prefs;
+  return `<div class="card"><h2>My study style</h2><p class="mute">Used to rank "next best" rooms and filter alerts.</p>
+    <div class="q"><b>Preferred vibe</b><div class="row">${['silent','quiet','chatter','lively'].map((v) => `<button class="chip ${p.vibes.includes(v)?'on':''}" onclick="setPref('vibes','${v}')">${VIBE[v]}</button>`).join('')}</div></div>
+    <div class="q"><b>Room type</b><div class="row">${['any','study','lab'].map((v) => `<button class="chip ${p.roomType===v?'on':''}" onclick="setPref('roomType','${v}')">${v}</button>`).join('')}</div></div>
+    <div class="q"><b>How long are you staying?</b><div class="row">${[60,120,180].map((v) => `<button class="chip ${p.stayMinutes===v?'on':''}" onclick="setPref('stayMinutes',${v})">${v/60} h</button>`).join('')}</div></div>
+    <div class="q row"><button class="chip ${p.needsOutlets?'on':''}" onclick="setPref('needsOutlets')">🔌 Need outlets</button><button class="chip ${p.quietOnlyAlerts?'on':''}" onclick="setPref('quietOnlyAlerts')">Only alert me for quiet rooms</button></div></div>
+    <div class="card"><h3>Watching</h3>${S.watches.length ? S.watches.map((w) => { const r = S.rooms.find((x) => x.id === w.roomId); return `<div class="row"><span>${esc(r.name)}${w.seatId ? ' · seat ' + w.seatId : ' (whole room)'}</span><span class="sp"></span><button onclick="toggleWatch('${w.roomId}',${w.seatId?`'${w.seatId}'`:'null'})">Remove</button></div>`; }).join('') : '<span class="mute">Star a room or tap a taken seat to get alerts when it frees up.</span>'}</div>`;
+}
+function viewBest() { if (!lastSuggest || lastSuggest.roomId !== '*') { api('best').then((j) => { lastSuggest = { roomId: '*', list: j.suggestions }; render(); }); return 'Finding rooms…'; } return suggList(lastSuggest.list, 'Best rooms for you right now'); }
+function viewQR() {
+  return `<div class="card"><h2>Room QR codes</h2><p class="mute">Print and stick one on each door. Each opens that room's check-in page.</p>` + S.rooms.map((r) => { const u = location.origin + '/r/' + r.id; return `<div class="row" style="margin:10px 0"><img alt="QR for ${esc(r.name)}" width="96" height="96" src="https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=${encodeURIComponent(u)}"><div><b>${esc(r.name)}</b><br><a href="/r/${r.id}">${u}</a></div></div>`; }).join('') + `</div>`;
+}
+
+// ---- actions ----
+async function seatTap(roomId, seatId, status) {
+  if (status === 'free') { const j = await api('checkin', { roomId, seatId }); if (j.ok) { location.hash = '#/me'; toast({ text: `Checked in to seat ${seatId}. Answer a Quick Tap?` }); } }
+  else if (S.session && S.session.seatId === seatId && S.session.roomId === roomId) location.hash = '#/me';
+  else { const j = await api('watch', { roomId, seatId }); toast({ text: j.watching ? `We'll tell you when seat ${seatId} frees up.` : `Stopped watching seat ${seatId}.` }); }
+}
+async function toggleWatch(roomId, seatId = null) { const j = await api('watch', { roomId, seatId }); toast({ text: j.watching ? 'Added to favourites. You\'ll get alerts.' : 'Removed from favourites.' }); }
+async function checkout() { await api('checkout'); stopTracking(); toast({ text: 'Signed out. Your seat is free for others.' }); }
+async function stillHere() { await api('still-here'); toast({ text: 'Thanks! Keeping your seat.' }); }
+async function quick(q, a, el) { await api('report', { question: q, answer: a }); const box = document.getElementById('q-' + q); if (box) box.innerHTML = `<span class="mute">✓ Thanks!</span>`; }
+async function notForMe(roomId, reason) { const j = await api('not-for-me', { roomId, reason }); lastSuggest = { roomId, list: j.suggestions || [] }; render(); }
+async function setPref(k, v) {
+  const p = { ...S.prefs };
+  if (k === 'vibes') p.vibes = p.vibes.includes(v) ? p.vibes.filter((x) => x !== v) : [...p.vibes, v];
+  else if (v === undefined) p[k] = !p[k]; else p[k] = v;
+  await api('prefs', { prefs: p }); lastSuggest = null;
+}
+function askNotify() { if ('Notification' in window) Notification.requestPermission().then((p) => toast({ text: 'Browser notifications: ' + p })); }
+
+// ---- leave detection (on-device geofence; coordinates never leave the phone) ----
+let fence = null, outside = [];
+function toggleTracking() { tracking ? stopTracking() : startTracking(); render(); }
+function startTracking() {
+  if (!navigator.geolocation) return toast({ text: 'Location not available in this browser.' });
+  tracking = navigator.geolocation.watchPosition((pos) => {
+    const { latitude, longitude, accuracy } = pos.coords;
+    if (!fence) { fence = { lat: latitude, lng: longitude, r: 80 }; return; } // demo: fence = where you checked in
+    if (accuracy > fence.r) return; // too noisy indoors
+    const d = 6371000 * 2 * Math.asin(Math.sqrt(Math.sin((latitude - fence.lat) * Math.PI / 360) ** 2 + Math.cos(latitude * Math.PI / 180) * Math.cos(fence.lat * Math.PI / 180) * Math.sin((longitude - fence.lng) * Math.PI / 360) ** 2));
+    if (d > fence.r) { outside.push(Date.now()); if (outside.length >= 2 && outside.at(-1) - outside[0] >= 3 * 60000) api('left'); } else outside = [];
+  }, () => toast({ text: 'Location permission denied. Leave detection is off.' }), { enableHighAccuracy: false, maximumAge: 60000 });
+  toast({ text: 'Leave detection on. Location stays on your phone.' });
+}
+function stopTracking() { if (tracking !== null) navigator.geolocation.clearWatch(tracking); tracking = null; fence = null; outside = []; }
+
+// ---- alerts ----
+function toast(a) {
+  const el = document.createElement('div'); el.className = 'toast';
+  el.innerHTML = esc(a.text) + (a.kind === 'left' || a.kind === 'still_here' ? `<div><button class="danger" onclick="checkout();this.closest('.toast').remove()">Sign out</button><button onclick="stillHere();this.closest('.toast').remove()">I'm still here</button></div>` : '')
+    + (a.kind === 'watch' && a.roomId ? `<div><button onclick="location.hash='#/room/${a.roomId}';this.closest('.toast').remove()">Open room</button></div>` : '');
+  $('#toasts').appendChild(el); setTimeout(() => el.remove(), a.kind ? 12000 : 3500);
+}
+const es = new EventSource('/events?uid=' + uid);
+es.addEventListener('update', () => load());
+es.addEventListener('alert', (e) => { const a = JSON.parse(e.data); toast(a); if (a.kind === 'signed_out') { stopTracking(); document.querySelectorAll('.toast').forEach((t) => { if (t !== $('#toasts').lastChild) t.remove(); }); } try { if (Notification.permission === 'granted' && document.hidden) new Notification('SeatSnap', { body: a.text }); } catch {} });
+window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#/room')) lastSuggest = location.hash === '#/best' ? null : lastSuggest; render(); });
+load();
+</script>
+</body>
+</html>
